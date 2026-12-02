@@ -363,7 +363,7 @@ function getManifest(config = {}) {
     {
       name: 'meta',
       types: ['movie', 'series', 'tv', 'channel'],
-      idPrefixes: ['onlinestream-live-', 'mediaklikk-live-', 'mediaklikk:', 'netmozi:', 'tmdb:', ...HUNGARIAN_CLASSIC_SERIES_IDS]
+      idPrefixes: ['tt', 'onlinestream-live-', 'mediaklikk-live-', 'mediaklikk:', 'netmozi:', 'tmdb:', ...HUNGARIAN_CLASSIC_SERIES_IDS]
     }
   ];
 
