@@ -622,28 +622,50 @@ async function searchJobbMintAtv(cleanQuery, type) {
         let year = '';
         let desc = `Magyar cím: ${item.title}`;
         let englishName = '';
-        let realType = type;
+        let realType = null;
 
-        try {
-          let cRes = await fetch(`https://v3-cinemeta.strem.io/meta/${type}/${imdbId}.json`, { signal: AbortSignal.timeout(1500) });
-          if (!cRes.ok) {
-            const altType = type === 'series' ? 'movie' : 'series';
-            cRes = await fetch(`https://v3-cinemeta.strem.io/meta/${altType}/${imdbId}.json`, { signal: AbortSignal.timeout(1500) });
-          }
-          if (cRes.ok) {
+        // Verify the actual IMDb content type.
+        const candidateTypes = type === 'series'
+          ? ['series', 'movie']
+          : ['movie', 'series'];
+
+        for (const candidateType of candidateTypes) {
+          try {
+            const cRes = await fetch(
+              `https://v3-cinemeta.strem.io/meta/${candidateType}/${imdbId}.json`,
+              { signal: AbortSignal.timeout(3500) }
+            );
+
+            if (!cRes.ok) continue;
+
             const cData = await cRes.json();
             const meta = cData?.meta;
-            if (meta) {
-              if (meta.poster) poster = meta.poster;
-              if (meta.year) year = meta.year;
-              if (meta.description) desc = meta.description;
-              englishName = meta.name;
-              if (meta.type) realType = meta.type;
-            }
-          }
-        } catch (e) {}
 
-        if (type && realType && realType !== type) return null;
+            if (!meta || !meta.id || !meta.name) continue;
+
+            if (!['movie', 'series'].includes(meta.type)) {
+              continue;
+            }
+
+            realType = meta.type;
+
+            if (meta.poster) poster = meta.poster;
+            if (meta.year) year = meta.year;
+            if (meta.description) desc = meta.description;
+
+            englishName = meta.name;
+
+            break;
+          } catch (e) {}
+        }
+
+        // Do not return content with an unverified type.
+        if (!realType) return null;
+
+        // Do not return movies in series catalogs, or vice versa.
+        if (type && type !== 'all' && realType !== type) {
+          return null;
+        }
 
         const displayName = englishName && englishName.toLowerCase() !== item.title.toLowerCase()
           ? `${item.title} (${englishName})`
