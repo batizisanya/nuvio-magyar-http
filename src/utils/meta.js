@@ -13,12 +13,11 @@ try {
   magyarNepmesekData = require('../data/magyar_nepmesek_episodes.json');
 } catch (e) {}
 
-async function resolveHungarianTitle(englishTitle, imdbId) {
-  // 1. Primary: Query TMDB (Official Hungarian database, 100% accurate, ~100ms)
+async function getTmdbHungarianTitle(imdbId, signal = AbortSignal.timeout(3000)) {
   if (imdbId && imdbId.startsWith('tt')) {
     try {
       const tmdbUrl = `https://api.themoviedb.org/3/find/${imdbId}?api_key=${TMDB_API_KEY}&external_source=imdb_id&language=hu-HU`;
-      const res = await fetch(tmdbUrl, { signal: AbortSignal.timeout(3000) });
+      const res = await fetch(tmdbUrl, { signal });
       if (res.ok) {
         const data = await res.json();
         const item = data.movie_results?.[0] || data.tv_results?.[0];
@@ -30,6 +29,12 @@ async function resolveHungarianTitle(englishTitle, imdbId) {
     } catch (e) {}
   }
 
+  return '';
+}
+
+async function resolveHungarianTitle(englishTitle, imdbId) {
+  const localized = await getTmdbHungarianTitle(imdbId);
+  if (localized) return localized;
   if (englishTitle && englishTitle.trim()) {
     try {
       const searchUrl = `https://api.themoviedb.org/3/search/multi?api_key=${TMDB_API_KEY}&query=${encodeURIComponent(englishTitle.trim())}&language=hu-HU`;
@@ -305,7 +310,8 @@ async function resolveKitsuMeta(kitsuId, episode = null) {
 async function getMediaMeta(type, rawId) {
   if (!rawId) return { type, hungarianTitle: '', englishTitle: '' };
 
-  const id = decodeURIComponent(rawId);
+  let id = rawId;
+  try { id = decodeURIComponent(rawId); } catch {}
   const cacheKey = `${type}:${id}`;
   if (metaCache.has(cacheKey)) {
     const cached = metaCache.get(cacheKey);
@@ -316,6 +322,17 @@ async function getMediaMeta(type, rawId) {
   let season = null;
   let episode = null;
   let initialHuTitle = '';
+
+  if (id.startsWith('sorozatcc:')) {
+    const { resolveSorozatCcId } = require('../scrapers/sorozatcc');
+    const parsed = await resolveSorozatCcId(id);
+    if (!parsed?.slug || type !== 'series') return null;
+    const title = parsed.title || parsed.slug.replace(/-/g, ' ');
+    return {
+      imdbId: id, type, englishTitle: title, hungarianTitle: title, year: parsed.year,
+      season: parsed.season ?? 1, episode: parsed.episode ?? 1
+    };
+  }
 
   // 0. Handle NetMozi ID format: netmozi:series:mid:season:episode[:title] or netmozi:movie:mid[:title]
   if (id.startsWith('netmozi:')) {
@@ -845,6 +862,10 @@ async function fetchTmdbSeriesEpisodes(cleanId, fallbackTitle = '') {
 const seriesEpisodesCache = createBoundedCache({ maxEntries: 80, ttlMs: META_CACHE_TTL_MS });
 
 async function getSeriesEpisodes(imdbId) {
+  if (imdbId?.startsWith('sorozatcc:')) {
+    const { getSorozatCcSeriesEpisodes } = require('../scrapers/sorozatcc');
+    return getSorozatCcSeriesEpisodes(imdbId);
+  }
   if (!imdbId) return null;
 
   // Handle MédiaKlikk programs
@@ -1048,6 +1069,7 @@ async function getSeriesEpisodes(imdbId) {
 
 module.exports = {
   getMediaMeta,
+  getTmdbHungarianTitle,
   generateSearchQueries,
   getSeriesEpisodes
 };

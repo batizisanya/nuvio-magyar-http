@@ -3,7 +3,7 @@
  * Enables direct searching and browsing for Hungarian titles (e.g. "Magyar népmesék", "Bosszúállók").
  */
 
-const { getMediaMeta } = require('./utils/meta');
+const { getMediaMeta, getTmdbHungarianTitle } = require('./utils/meta');
 const {
   LIVE_CHANNELS,
   VERIFIED_MEDIAKLIKK_CLASSICS,
@@ -12,6 +12,7 @@ const {
   getMediaKlikkSeriesEpisodes
 } = require('./scrapers/mediaklikk');
 const { searchNetMozi, getNetMoziMovieMeta, getNetMoziSeriesEpisodes } = require('./scrapers/netmozi');
+const { searchSorozatCcCatalog, getSorozatCcSeriesEpisodes, getSorozatCcEpisodesByImdb } = require('./scrapers/sorozatcc');
 const { fetchCatalogItems, rotateWeekly } = require('./catalogs');
 const { getOnlineStreamChannels, getOnlineStreamMeta } = require('./scrapers/onlinestream');
 const { getChannelEpg, formatEpgMetaText } = require('./epg');
@@ -221,7 +222,7 @@ async function resolveHungarianQueryToEnglish(query) {
   ).then(res => (Array.isArray(res) ? res : []));
 }
 
-async function executeMultiSourceSearch(type, query) {
+async function executeMultiSourceSearch(type, query, includeSorozatCc) {
   const results = [];
   const seenIds = new Set();
   const cleanQuery = (query || '').trim();
@@ -313,13 +314,14 @@ async function executeMultiSourceSearch(type, query) {
     } catch (e) {}
   }
 
-  // Parallel multi-source search: TMDB (HU metadata), Cinemeta (IMDb catalog), JobbMintATV, NetMozi
+  // Keep the canonical metadata sources ahead of provider-specific entries.
   try {
-    const [tmdbList, cinemetaList, jobbList, netmoziList] = await Promise.all([
+    const [tmdbList, cinemetaList, jobbList, netmoziList, sorozatCcList] = await Promise.all([
       searchTmdb(cleanQuery, type).catch(() => []),
       searchCinemeta(cleanQuery, type).catch(() => []),
       searchJobbMintAtv(cleanQuery, type).catch(() => []),
-      searchNetMozi(cleanQuery, type).catch(() => [])
+      searchNetMozi(cleanQuery, type).catch(() => []),
+      includeSorozatCc ? searchSorozatCcCatalog(cleanQuery, type) : []
     ]);
 
     for (const item of [...tmdbList, ...cinemetaList, ...jobbList]) {
@@ -333,11 +335,15 @@ async function executeMultiSourceSearch(type, query) {
       }
     }
 
-    for (const item of netmoziList) {
+    for (const item of [...netmoziList, ...sorozatCcList]) {
       if (!seenIds.has(item.id)) {
         const normItemName = normalize(item.name);
         const alreadyExists = results.some(r => {
           const normR = normalize(r.name);
+          if (item.id.startsWith('sorozatcc:')) {
+            const year = String(r.year || r.releaseInfo || '').slice(0, 4);
+            return r.type === 'series' && normR === normItemName && (!year || !item.year || year === item.year);
+          }
           return normR === normItemName || normR.startsWith(normItemName + ' ') || normItemName.startsWith(normR + ' ');
         });
         if (!alreadyExists) {
@@ -369,6 +375,7 @@ const CATALOG_SEARCH_CACHE = createBoundedCache({ maxEntries: 100, ttlMs: SEARCH
 
 async function searchCatalog(type, query, catalogId = null, extra = {}) {
   const skipNum = typeof extra === 'number' ? extra : (extra?.skip || 0);
+  const includeSorozatCc = extra?.includeSorozatCc !== false;
   const trimmedQuery = String(query || '').trim();
   const isDynamicShelf = Boolean(catalogId && (
     catalogId.startsWith('hu-trending-') ||
@@ -383,7 +390,7 @@ async function searchCatalog(type, query, catalogId = null, extra = {}) {
     if (isDynamicShelf) {
       const shelfResults = await fetchCatalogItems(catalogId, type, { search: trimmedQuery, skip: skipNum });
       if (!trimmedQuery) return shelfResults;
-      const searchResults = await executeMultiSourceSearch(type, trimmedQuery);
+      const searchResults = await executeMultiSourceSearch(type, trimmedQuery, includeSorozatCc);
       const seen = new Set();
       const merged = [];
       for (const item of [...shelfResults, ...searchResults]) {
@@ -418,7 +425,7 @@ async function searchCatalog(type, query, catalogId = null, extra = {}) {
         (item.categories && item.categories.some(c => normalize(c).includes(qNorm)))
       );
       if (matched.length > 0) return matched;
-      return await executeMultiSourceSearch(type || 'series', trimmedQuery);
+      return await executeMultiSourceSearch(type || 'series', trimmedQuery, includeSorozatCc);
     }
 
     // If Live TV catalog requested (either by catalog id or by type)
@@ -460,11 +467,11 @@ async function searchCatalog(type, query, catalogId = null, extra = {}) {
       return [...liveItems, ...FEATURED_HUNGARIAN_MOVIES, ...FEATURED_HUNGARIAN_SERIES];
     }
 
-    return await executeMultiSourceSearch(type, trimmedQuery);
+    return await executeMultiSourceSearch(type, trimmedQuery, includeSorozatCc);
   };
 
   if (trimmedQuery) {
-    const cacheKey = `${type || 'all'}:${catalogId || 'all'}:${trimmedQuery.toLowerCase()}:${skipNum}`;
+    const cacheKey = `${type || 'all'}:${catalogId || 'all'}:${trimmedQuery.toLowerCase()}:${skipNum}:${includeSorozatCc}`;
     return CATALOG_SEARCH_CACHE.getOrLoad(
       cacheKey,
       runUncachedCatalog,
@@ -741,6 +748,21 @@ const LIVE_META_CACHE_TTL_MS = 3 * 60 * 1000;
 const VOD_META_CACHE = createBoundedCache({ maxEntries: 120, ttlMs: VOD_META_CACHE_TTL_MS });
 const LIVE_META_CACHE = createBoundedCache({ maxEntries: 180, ttlMs: LIVE_META_CACHE_TTL_MS });
 
+function mergeSorozatCcEpisodes(meta, series) {
+  const videos = [...(meta.videos || [])];
+  const seen = new Set(videos.map(v => `${v.season}:${v.episode ?? v.number}`));
+  for (const ep of Object.values(series.seasons).flat()) {
+    const key = `${ep.season}:${ep.episode}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const { name, ...video } = ep;
+    videos.push({ ...video, title: name });
+  }
+  if (videos.length === meta.videos?.length) return false;
+  meta.videos = videos.sort((a, b) => a.season - b.season || (a.episode ?? a.number) - (b.episode ?? b.number));
+  return true;
+}
+
 async function getMeta(type, id, hostUrl = null) {
   if (!id) return null;
   const baseHost = hostUrl || process.env.HOST_URL || 'http://127.0.0.1:7000';
@@ -763,7 +785,7 @@ async function getMeta(type, id, hostUrl = null) {
     vodKey,
     () => fetchMetaUncached(type, id, baseHost),
     {
-      ttlMs: (res) => (res?.meta ? VOD_META_CACHE_TTL_MS : VOD_META_EMPTY_TTL_MS),
+      ttlMs: (res) => (res?.meta && res.complete !== false ? VOD_META_CACHE_TTL_MS : VOD_META_EMPTY_TTL_MS),
       shouldCache: (res) => res === null || Boolean(res?.meta)
     }
   );
@@ -887,6 +909,16 @@ async function fetchMetaUncached(type, id, baseHost) {
         ]
       }
     };
+  }
+
+  if (id.startsWith('sorozatcc:')) {
+    if (type !== 'series') return null;
+    const series = await getSorozatCcSeriesEpisodes(id);
+    if (!series) return null;
+    const { name, poster, background, genres, year, description } = series;
+    const meta = { id: series.id, type, name, poster, background, genres, releaseInfo: year, description };
+    mergeSorozatCcEpisodes(meta, series);
+    return { meta, complete: series.complete };
   }
 
   // Handle NetMozi items
@@ -1016,13 +1048,24 @@ async function fetchMetaUncached(type, id, baseHost) {
         return (j && j.meta) ? j : null;
       };
 
+      const checkEpisodes = type === 'series' && !HUNGARIAN_CLASSIC_SERIES_IDS.has(id);
+      // Avoid a second Cinemeta request and the full title fallback chain
+      // while deciding whether the standard IMDb redirect needs extra episodes.
+      const signal = checkEpisodes ? AbortSignal.timeout(6500) : null;
+      const localized = checkEpisodes && getTmdbHungarianTitle(id, AbortSignal.timeout(1800));
       const data = await fetchCinemeta(type) || await fetchCinemeta(type === 'series' ? 'movie' : 'series');
       if (data && data.meta) {
         data.meta.id = data.meta.id || id;
         data.meta.type = data.meta.type || type;
-        const huMeta = await getMediaMeta(data.meta.type, id);
-        if (huMeta && huMeta.hungarianTitle && huMeta.hungarianTitle !== data.meta.name) {
-          data.meta.name = `${huMeta.hungarianTitle} (${data.meta.name})`;
+        const englishName = data.meta.name;
+        const huName = checkEpisodes ? await localized : (await getMediaMeta(data.meta.type, id))?.hungarianTitle;
+        if (huName && huName !== englishName) {
+          data.meta.name = `${huName} (${englishName})`;
+        }
+        if (checkEpisodes && data.meta.type === 'series') {
+          const series = await getSorozatCcEpisodesByImdb(id, [huName, englishName], signal).catch(() => null);
+          data.complete = series?.complete ?? false;
+          if (series) data.sorozatCcMerged = mergeSorozatCcEpisodes(data.meta, series);
         }
         return data;
       }

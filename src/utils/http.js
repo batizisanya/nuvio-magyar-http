@@ -191,4 +191,17 @@ function cfRequest(urlStr, options = {}, redirectCount = 4) {
   });
 }
 
-module.exports = { cfRequest };
+// Limit the decoded response as it arrives, including chunked/gzipped bodies.
+async function readBoundedText(response, maxBytes = 4 * 1024 * 1024) {
+  if (!response.body) return '';
+  const chunks = [];
+  let bytes = 0;
+  for await (const chunk of response.body) {
+    bytes += chunk.length;
+    if (bytes > maxBytes) throw new Error('Upstream response too large');
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks, bytes).toString('utf8');
+}
+
+module.exports = { cfRequest, readBoundedText };

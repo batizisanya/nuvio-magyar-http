@@ -21,6 +21,7 @@ const { generateTvPosterSvg, generateTvBackgroundSvg, generateTvLogoSvg } = requ
 const { searchCatalog, getMeta, HUNGARIAN_CLASSIC_SERIES_IDS } = require('./src/catalog');
 const { getWeeklyRotationSeed } = require('./src/catalogs');
 const { getMediaMeta, getSeriesEpisodes } = require('./src/utils/meta');
+const { resolveSorozatCcId, seriesIdFor } = require('./src/scrapers/sorozatcc');
 const { getLiveHlsStream, getRewrittenMasterPlaylist } = require('./src/scrapers/mediaklikk');
 const {
   recordRequestMetric,
@@ -286,6 +287,10 @@ function parseConfig(configParam, query = {}) {
   return parseAddonConfig(configParam, query);
 }
 
+function sorozatCcEnabled(req) {
+  return parseConfig(req.params.config, req.query).sources.includes('sorozatcc');
+}
+
 /**
  * Helper to resolve public Host URL from request
  */
@@ -421,13 +426,14 @@ async function handleCatalog(req, res) {
   const normSearch = String(searchQuery || '').trim().toLowerCase();
   const cacheHostKey = cdnBase ? `cdn:${cdnBase}` : `host:${hostUrl}`;
   const weekSeed = getWeeklyRotationSeed();
-  const respCacheKey = `${type}:${cleanId}:${skip}:${normSearch}:w${weekSeed}:${cacheHostKey}`;
+  const includeSorozatCc = sorozatCcEnabled(req);
+  const respCacheKey = `${type}:${cleanId}:${skip}:${normSearch}:w${weekSeed}:${cacheHostKey}:${includeSorozatCc}`;
 
   try {
     const entry = await CATALOG_RESPONSE_CACHE.getOrLoad(
       respCacheKey,
       async () => {
-        const rawMetas = await searchCatalog(type, searchQuery, cleanId, { skip, search: searchQuery, hostUrl });
+        const rawMetas = await searchCatalog(type, searchQuery, cleanId, { skip, search: searchQuery, hostUrl, includeSorozatCc });
         const metas = (rawMetas || [])
           .map(m => sanitizeMetaPreview(m, type))
           .filter(Boolean)
@@ -478,16 +484,26 @@ async function handleMeta(req, res) {
     rawId = decodeURIComponent(rawId);
   } catch (e) {}
 
-  // Offload standard IMDb tt... metadata directly to Cinemeta (0 bytes JSON + 0 outbound scraper traffic)
+  // Keep the Cinemeta redirect unless Sorozat.cc supplies extra episodes.
+  const includeSorozatCc = sorozatCcEnabled(req);
+  if (!includeSorozatCc && rawId.startsWith('sorozatcc:')) return res.json({ meta: null });
+  let mergedMeta;
   const imdbBaseMatch = rawId.match(/^(tt\d+)(?::\d+:\d+)?$/i);
   if (imdbBaseMatch && !HUNGARIAN_CLASSIC_SERIES_IDS.has(imdbBaseMatch[1])) {
     const cinemetaType = type === 'series' ? 'series' : 'movie';
-    res.setHeader('Cache-Control', 'public, max-age=86400, s-maxage=604800, stale-while-revalidate=604800');
-    return res.redirect(302, `https://v3-cinemeta.strem.io/meta/${cinemetaType}/${imdbBaseMatch[1]}.json`);
+    if (cinemetaType === 'series' && includeSorozatCc) {
+      mergedMeta = await getMeta(type, imdbBaseMatch[1], getHostUrl(req)).catch(() => null);
+    }
+    if (!mergedMeta?.sorozatCcMerged) {
+      res.setHeader('Cache-Control', cinemetaType === 'series' && includeSorozatCc
+        ? 'public, max-age=60, s-maxage=120'
+        : 'public, max-age=86400, s-maxage=604800, stale-while-revalidate=604800');
+      return res.redirect(302, `https://v3-cinemeta.strem.io/meta/${cinemetaType}/${imdbBaseMatch[1]}.json`);
+    }
   }
 
   try {
-    const metaObj = await getMeta(type, rawId, getHostUrl(req));
+    const metaObj = mergedMeta || await getMeta(type, rawId, getHostUrl(req));
     if (metaObj) {
       const m = metaObj.meta ? { ...metaObj.meta } : { ...metaObj };
       if (!m.id) m.id = rawId;
@@ -504,8 +520,9 @@ async function handleMeta(req, res) {
           // Stremio Rust engine (stremio-core) defines `#[serde(alias = "name")] pub title: String` on Video.
           // Having both `title` and `name` causes serde to fail with `duplicate field 'title'`!
           delete cleanV.name;
+          if (cleanV.episode == null && cleanV.number != null) cleanV.episode = cleanV.number;
           delete cleanV.number;
-          if (cleanV.season !== undefined) cleanV.season = Math.max(1, Number(cleanV.season) || 1);
+          if (cleanV.season !== undefined) cleanV.season = Math.max(0, Number(cleanV.season) || 0);
           if (cleanV.episode !== undefined) cleanV.episode = Math.max(1, Number(cleanV.episode) || 1);
           if (!cleanV.released) {
             const sNum = cleanV.season || 1;
@@ -518,7 +535,7 @@ async function handleMeta(req, res) {
       const isLiveChannelMeta = type === 'tv' || type === 'channel' || rawId.startsWith('onlinestream-live-') || rawId.startsWith('mediaklikk-live-');
       res.setHeader(
         'Cache-Control',
-        isLiveChannelMeta
+        isLiveChannelMeta || metaObj.complete === false
           ? 'public, max-age=60, s-maxage=180, stale-while-revalidate=300'
           : 'public, max-age=7200, s-maxage=86400, stale-while-revalidate=604800'
       );
@@ -857,8 +874,10 @@ app.get('/api/episodes', async (req, res) => {
   if (!id) return res.status(400).json({ error: 'Missing id param' });
   try {
     let targetId = id;
-    if (!id.startsWith('tt') && !id.startsWith('tmdb:') && !id.startsWith('mediaklikk:') && !id.startsWith('netmozi:') && !id.startsWith('tvdb:')) {
-      const seriesResults = await searchCatalog('series', id);
+    const includeSorozatCc = sorozatCcEnabled(req);
+    if (!includeSorozatCc && id.startsWith('sorozatcc:')) return res.json({ meta: null });
+    if (!id.startsWith('tt') && !id.startsWith('tmdb:') && !id.startsWith('mediaklikk:') && !id.startsWith('netmozi:') && !id.startsWith('tvdb:') && !id.startsWith('sorozatcc:')) {
+      const seriesResults = await searchCatalog('series', id, null, { includeSorozatCc });
       const cleanQ = id.toLowerCase().trim();
       const best = (seriesResults || []).find(s => s.name.toLowerCase().includes(cleanQ)) || seriesResults?.[0];
       if (best && best.id) {
@@ -867,7 +886,9 @@ app.get('/api/episodes', async (req, res) => {
     }
     const data = await getSeriesEpisodes(targetId);
     if (data) {
-      res.setHeader('Cache-Control', 'public, max-age=3600, s-maxage=86400, stale-while-revalidate=604800');
+      res.setHeader('Cache-Control', data.complete === false
+        ? 'public, max-age=60, s-maxage=120'
+        : 'public, max-age=3600, s-maxage=86400, stale-while-revalidate=604800');
       return res.json(data);
     }
     res.json({ meta: null });
@@ -926,6 +947,7 @@ app.get('/api/search', async (req, res) => {
   res.setHeader('Cache-Control', 'public, max-age=1800, s-maxage=7200, stale-while-revalidate=86400');
   const query = req.query.q || '';
   const filterType = req.query.type;
+  const searchOptions = { includeSorozatCc: sorozatCcEnabled(req) };
   const sendCdnResults = (items) => {
     const cdnBase = getCdnPublicBaseUrl();
     return res.json({ results: cdnBase ? (items || []).map(m => rewriteMetaMediaUrls(m, cdnBase)) : items });
@@ -940,18 +962,18 @@ app.get('/api/search', async (req, res) => {
       return sendCdnResults(results);
     }
     if (filterType === 'classics') {
-      const results = await searchCatalog('series', query, 'hu-mediaklikk-classics');
+      const results = await searchCatalog('series', query, 'hu-mediaklikk-classics', searchOptions);
       return sendCdnResults(results);
     }
     if (filterType === 'series') {
-      const results = await searchCatalog('series', query);
+      const results = await searchCatalog('series', query, null, searchOptions);
       return sendCdnResults(results);
     }
 
     const [tvResults, movieResults, seriesResults] = await Promise.all([
       searchCatalog('tv', query),
       searchCatalog('movie', query),
-      searchCatalog('series', query)
+      searchCatalog('series', query, null, searchOptions)
     ]);
 
     if (!query) {
@@ -1027,11 +1049,12 @@ app.get('/api/test', async (req, res) => {
   }
 
   let matchedItem = null;
-  if (!id.startsWith('tt') && !id.startsWith('tmdb:') && !id.startsWith('mediaklikk:') && !id.startsWith('netmozi:') && !id.startsWith('tvdb:') && !id.startsWith('onlinestream-live-')) {
+  const includeSorozatCc = config.sources.includes('sorozatcc');
+  if (!id.startsWith('tt') && !id.startsWith('tmdb:') && !id.startsWith('mediaklikk:') && !id.startsWith('netmozi:') && !id.startsWith('tvdb:') && !id.startsWith('onlinestream-live-') && !id.startsWith('sorozatcc:')) {
     try {
       const [movies, series] = await Promise.all([
         typeParam === 'series' ? Promise.resolve([]) : searchCatalog('movie', id),
-        typeParam === 'movie' ? Promise.resolve([]) : searchCatalog('series', id)
+        typeParam === 'movie' ? Promise.resolve([]) : searchCatalog('series', id, null, { includeSorozatCc })
       ]);
       const cleanId = id.toLowerCase().trim();
       const exactMovie = (movies || []).find(m => m.name.toLowerCase().includes(cleanId));
@@ -1070,11 +1093,19 @@ app.get('/api/test', async (req, res) => {
     id.startsWith('netmozi:series:');
 
   let seriesBaseId = null;
-  let targetSeason = reqSeason || 1;
+  let targetSeason = reqSeason ?? 1;
   let targetEpisode = reqEpisode || 1;
 
   if (isSeries) {
-    if (id.startsWith('mediaklikk:program:')) {
+    if (id.startsWith('sorozatcc:')) {
+      if (!includeSorozatCc) return res.json({ streams: [] });
+      const parsed = await resolveSorozatCcId(id);
+      if (!parsed?.slug) return res.json({ streams: [] });
+      seriesBaseId = seriesIdFor(parsed);
+      targetSeason = reqSeason ?? parsed.season ?? 1;
+      targetEpisode = reqEpisode ?? parsed.episode ?? 1;
+      id = `${seriesBaseId}:${targetSeason}:${targetEpisode}`;
+    } else if (id.startsWith('mediaklikk:program:')) {
       const parts = id.split(':');
       if (parts.length >= 5) {
         seriesBaseId = parts.slice(0, parts.length - 2).join(':');
@@ -1098,7 +1129,7 @@ app.get('/api/test', async (req, res) => {
       if (id.startsWith('tmdb:')) seriesBaseId = `tmdb:${parts[1]}`;
       if (id.startsWith('tvdb:')) seriesBaseId = `tvdb:${parts[1]}`;
       if (parts.length >= 3 && /^\d+$/.test(parts[parts.length - 2]) && /^\d+$/.test(parts[parts.length - 1])) {
-        targetSeason = reqSeason || parseInt(parts[parts.length - 2], 10) || 1;
+        targetSeason = reqSeason ?? parseInt(parts[parts.length - 2], 10);
         targetEpisode = reqEpisode || parseInt(parts[parts.length - 1], 10) || 1;
       }
       id = `${seriesBaseId}:${targetSeason}:${targetEpisode}`;
