@@ -17,6 +17,7 @@ const { getChannelEpg, formatEpgStreamBanner } = require('./epg');
 const { scrapeNetMozi } = require('./scrapers/netmozi');
 const { scrapeVideakid } = require('./scrapers/videakid');
 const { scrapeSorozatokNet } = require('./scrapers/sorozatok_net');
+const { scrapeSorozatCc } = require('./scrapers/sorozatcc');
 
 const FAST_SCRAPER_IDS = new Set([
   'videa',
@@ -31,6 +32,7 @@ const FAST_SCRAPER_IDS = new Set([
   'mesefilm',
   'videakid',
   'sorozatoknet',
+  'sorozatcc',
   'onlinestream'
 ]);
 
@@ -48,6 +50,7 @@ const ALL_SCRAPERS = [
   { id: 'mesefilm', name: 'MeseFilm', fn: scrapeMeseFilm, fast: true },
   { id: 'videakid', name: 'Videakid', fn: scrapeVideakid, fast: true },
   { id: 'sorozatoknet', name: 'Sorozatok.net', fn: scrapeSorozatokNet, fast: true },
+  { id: 'sorozatcc', name: 'Sorozat.cc', fn: scrapeSorozatCc, fast: true },
   { id: 'onlinestream', name: 'OnlineStream IPTV', fn: async () => [], fast: true },
 
   { id: 'onlinestream_local', name: 'OnlineStream Helyi TV-k', fn: async () => [], fast: true }
@@ -320,7 +323,7 @@ function parseConfig(configStr, query = {}) {
 
 function getManifest(config = {}) {
   let name = 'Magyar Streaming Pro (HU)';
-  let desc = 'Magyar szinkronos filmek, sorozatok, mesék és élő TV csatornák 1080p & 720p minőségben (MédiaKlikk 490+ műsor + Élő TV, Videa, Indavideo, HDMozi, Filmvilág2, JobbMintATV, NetMozi, Filmezek, OnlineFilmek, DMDAMedia, MeseFilm, Videakid, Sorozatok.net).';
+  let desc = 'Magyar szinkronos filmek, sorozatok, mesék és élő TV csatornák 1080p & 720p minőségben (MédiaKlikk 490+ műsor + Élő TV, Videa, Indavideo, HDMozi, Filmvilág2, JobbMintATV, NetMozi, Filmezek, OnlineFilmek, DMDAMedia, MeseFilm, Videakid, Sorozatok.net, Sorozat.cc).';
 
   const badges = [];
   if (config.sources && Array.isArray(config.sources) && config.sources.length > 0 && config.sources.length < ALL_SCRAPERS.length) {
@@ -338,6 +341,7 @@ function getManifest(config = {}) {
 
   const hostUrl = config.hostUrl || process.env.HOST_URL || 'http://127.0.0.1:7000';
 
+  const sorozatCcPrefixes = !config.sources?.length || config.sources.includes('sorozatcc') ? ['sorozatcc:'] : [];
   const supportedIdPrefixes = [
     'tt',
     'tmdb:',
@@ -351,6 +355,7 @@ function getManifest(config = {}) {
     'mediaklikk-live-',
     'mediaklikk:',
     'netmozi:',
+    ...sorozatCcPrefixes,
     'title:'
   ];
 
@@ -363,7 +368,7 @@ function getManifest(config = {}) {
     {
       name: 'meta',
       types: ['movie', 'series', 'tv', 'channel'],
-      idPrefixes: ['tt', 'onlinestream-live-', 'mediaklikk-live-', 'mediaklikk:', 'netmozi:', 'tmdb:', ...HUNGARIAN_CLASSIC_SERIES_IDS]
+      idPrefixes: ['tt', 'onlinestream-live-', 'mediaklikk-live-', 'mediaklikk:', 'netmozi:', ...sorozatCcPrefixes, 'tmdb:', ...HUNGARIAN_CLASSIC_SERIES_IDS]
     }
   ];
 
@@ -466,6 +471,8 @@ async function getStreams(type, rawId, config = {}) {
   }
 
   const activeScrapers = candidateScrapers.filter(s => {
+    if (s.id === 'sorozatcc' && type !== 'series') return false;
+    if (id.startsWith('sorozatcc:') && s.id !== 'sorozatcc') return false;
     if (!config.sources || config.sources.length === 0) return true;
     return config.sources.includes(s.id);
   });
@@ -512,7 +519,7 @@ async function getStreams(type, rawId, config = {}) {
 
     const fastPromises = fastScrapers.map(scraper =>
       Promise.race([
-        scraper.fn(meta),
+        scraper.fn(scraper.id === 'sorozatcc' ? { ...meta, timeoutMs: fastTimeoutMs } : meta),
         new Promise(resolve => setTimeout(() => resolve([]), fastTimeoutMs))
       ]).catch(() => [])
     );

@@ -1,6 +1,74 @@
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
 const { unpackPacker, decodeVoePayload, resolveRpmStream } = require('./crypto_decoders');
 const { extractVideaStreams, extractIndavideoStreams } = require('./videa_indavideo');
+const { readBoundedText } = require('./http');
+
+// Sorozat.cc embeds DTube players with a base58-encoded video UUID.
+function decodeDtubeId(id) {
+  const alphabet = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+  if (!id || id.length > 22) return null;
+  let value = 0n;
+  for (const char of id) {
+    const digit = alphabet.indexOf(char);
+    if (digit < 0) return null;
+    value = value * 58n + BigInt(digit);
+  }
+  if (!value || value >= (1n << 128n)) return null;
+  const hex = value.toString(16).padStart(32, '0');
+  return hex.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5');
+}
+
+function parseDtubeMasterPlaylist(text, masterUrl) {
+  const lines = text.trim().split(/\r?\n/);
+  if (lines[0] !== '#EXTM3U') return [];
+  const variants = [];
+  for (const [i, line] of lines.entries()) {
+    if (!line.startsWith('#EXT-X-STREAM-INF:')) continue;
+    const uri = lines[i + 1]?.trim();
+    if (!uri || uri.startsWith('#')) continue;
+    try {
+      const url = new URL(uri, masterUrl);
+      if (url.origin !== new URL(masterUrl).origin || url.username || url.password) continue;
+      const height = Number(line.match(/RESOLUTION=\d+x(\d+)/i)?.[1] || uri.match(/(\d{3,4})p\b/i)?.[1] || 0);
+      variants.push({ url: url.href, height });
+    } catch {}
+  }
+  if (!variants.length && text.includes('#EXTINF:')) variants.push({ url: masterUrl, height: 0 });
+  return variants.sort((a, b) => b.height - a.height);
+}
+
+async function extractDtube(embedUrl, sourceLabel, customTitle, signal) {
+  const player = new URL(embedUrl);
+  if (player.origin !== 'https://play.d.tube' || player.username || player.password) return [];
+  const uuid = decodeDtubeId(player.searchParams.get('v'));
+  if (!uuid) return [];
+  const headers = { 'User-Agent': UA, Referer: 'https://play.d.tube/', Origin: player.origin };
+  // Captions are optional. Never delay a working playlist to wait for them.
+  let hasHuSubs = false;
+  fetch(`https://api.d.tube/videos/${uuid}/captions`, { headers, redirect: 'error', signal })
+    .then(async r => r.ok ? JSON.parse(await readBoundedText(r, 1024 * 1024)) : null)
+    .then(data => { hasHuSubs = !!data?.captions?.some(c => /^hu/i.test(c.lang)); })
+    .catch(() => {});
+
+  for (const gateway of ['nas2', 'nas1']) {
+    if (signal.aborted) break;
+    const master = `https://${gateway}.d.tube/videos/${uuid}/master.m3u8`;
+    try {
+      const r = await fetch(master, { headers, redirect: 'error', signal });
+      if (!r.ok) continue;
+      const variants = parseDtubeMasterPlaylist(await readBoundedText(r, 1024 * 1024), master);
+      if (!variants.length) continue;
+      return variants.map(({ url, height }) => ({
+        name: `${sourceLabel}\n${height ? height + 'p ' : ''}HLS`,
+        title: `${customTitle || sourceLabel} • DTube${hasHuSubs ? ' • Magyar felirat' : ''}`,
+        url, height, quality: height ? `${height}p` : 'HLS',
+        isHls: true, hoster: 'DTube', playerUrl: embedUrl,
+        behaviorHints: { notWebReady: false, proxyHeaders: { request: headers } }
+      }));
+    } catch {}
+  }
+  return [];
+}
 
 /**
  * Universal Direct HTTP Stream Unpacker for Hungarian Aggregators
@@ -299,7 +367,7 @@ async function extractOkRu(embedUrl, sourceLabel = 'OK.ru', customTitle = '') {
  * Main dispatcher: Given any embed URL found on a Hungarian streaming site,
  * attempts to resolve direct HTTP streams (`.m3u8` / `.mp4`).
  */
-async function resolveAnyEmbed(rawUrl, sourceLabel = 'Magyar', customTitle = '', clientIp = null) {
+async function resolveAnyEmbed(rawUrl, sourceLabel = 'Magyar', customTitle = '', clientIp = null, signal = null) {
   if (!rawUrl || typeof rawUrl !== 'string') return [];
   let url = rawUrl.trim();
   if (url.startsWith('//')) url = 'https:' + url;
@@ -307,6 +375,9 @@ async function resolveAnyEmbed(rawUrl, sourceLabel = 'Magyar', customTitle = '',
 
   const lower = url.toLowerCase();
 
+  if (/^https:\/\/play\.d\.tube[/?]/i.test(url)) {
+    return extractDtube(url, sourceLabel, customTitle, signal || AbortSignal.timeout(6000));
+  }
   if (lower.includes('videa.hu') || lower.includes('videakid.hu')) {
     return extractVideaStreams(url, sourceLabel, customTitle);
   }

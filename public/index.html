@@ -2079,7 +2079,7 @@
       <div class="manifest-box">
         <div class="manifest-head">
           <span>ADDON MANIFEST LINK</span>
-          <span id="activeSummaryBadge">15 forrás · 17 katalógus · 4 felbontás · HU felirat BE</span>
+          <span id="activeSummaryBadge">16 forrás · 17 katalógus · 4 felbontás · HU felirat BE</span>
         </div>
         <div class="manifest-row">
           <div class="manifest-url" id="manifestUrl">Betöltés...</div>
@@ -2166,7 +2166,7 @@
         </div>
       </div>
 
-      <!-- Dropdown 1: Film & Sorozat VOD Források (13 Scraper) -->
+      <!-- Dropdown 1: Film & Sorozat VOD Források -->
       <div class="dropdown-wrap" id="sourcesDropdownWrap">
         <div class="dropdown-trigger">
           <button type="button" class="dropdown-toggle-btn" id="sourcesDropdownTrigger" aria-expanded="false" aria-controls="sourcesDropdownPanel" onclick="toggleDropdown('sources')">
@@ -2176,9 +2176,9 @@
             <span class="dropdown-header-text">
               <span class="dropdown-title-line">
                 <span class="dropdown-title">Film &amp; Sorozat Források</span>
-                <span class="dropdown-badge badge-sources" id="sourcesDropdownCount">13 / 13 aktív</span>
+                <span class="dropdown-badge badge-sources" id="sourcesDropdownCount">14 / 14 aktív</span>
               </span>
-              <span class="dropdown-preview" id="sourcesDropdownPreview">Minden VOD forrás aktív (13/13)</span>
+              <span class="dropdown-preview" id="sourcesDropdownPreview">Minden VOD forrás aktív (14/14)</span>
             </span>
             <span class="dropdown-chevron" aria-hidden="true">▼</span>
           </button>
@@ -2281,6 +2281,13 @@
                 <span class="row-name">DMDamedia</span>
                 <span class="row-desc">Magyar szinkronos sorozatok és filmek</span>
                 <span class="row-meta"><span class="tag tag-warn">Cím alapú</span><span class="tag tag-sh">Csak Self-Host</span></span>
+              </label>
+              <label class="list-row" data-tier="verified">
+                <input type="checkbox" class="clean-cb" value="sorozatcc" checked onchange="onConfigChange()" />
+                <span class="row-idx">14</span>
+                <span class="row-name">Sorozat.cc</span>
+                <span class="row-desc">Sorozatkeresés, évadok és epizódok több tárhelyről, köztük a DTube-ról</span>
+                <span class="row-meta"><span class="tag tag-ok">Sorozatok</span></span>
               </label>
             </div>
           </div>
@@ -2659,7 +2666,7 @@
 
     const ALL_VOD_SOURCE_IDS = [
       'mediaklikk','videa','indavideo','hdmozi','filmvilag2','jobbmintatv',
-      'netmozi','filmezek','onlinefilmek','dmdamedia','mesefilm','videakid','sorozatoknet'
+      'netmozi','filmezek','onlinefilmek','dmdamedia','mesefilm','videakid','sorozatoknet','sorozatcc'
     ];
     const ALL_LIVE_SOURCE_IDS = ['mediaklikk', 'onlinestream', 'onlinestream_local'];
     const ALL_SOURCE_IDS = [...ALL_VOD_SOURCE_IDS, 'onlinestream', 'onlinestream_local'];
@@ -2878,7 +2885,7 @@
       }
       if (sourcesPreviewEl) {
         if (selectedVodSources.length === ALL_VOD_SOURCE_IDS.length) {
-          sourcesPreviewEl.textContent = 'Minden VOD forrás aktív (13/13)';
+          sourcesPreviewEl.textContent = `Minden VOD forrás aktív (${selectedVodSources.length}/${ALL_VOD_SOURCE_IDS.length})`;
         } else if (selectedVodSources.length === 0) {
           sourcesPreviewEl.textContent = 'Nincs VOD forrás kiválasztva';
         } else {
@@ -2886,7 +2893,7 @@
             'mediaklikk': 'MédiaKlikk', 'jobbmintatv': 'JobbMintATv', 'filmezek': 'Filmezek',
             'videa': 'Videa', 'indavideo': 'Indavideo', 'filmvilag2': 'Filmvilág2',
             'mesefilm': 'MeseKincstár', 'videakid': 'Videakid', 'netmozi': 'NetMozi',
-            'onlinefilmek': 'OnlineFilmek', 'sorozatoknet': 'Sorozatok.net', 'hdmozi': 'HDMozi',
+            'onlinefilmek': 'OnlineFilmek', 'sorozatoknet': 'Sorozatok.net', 'sorozatcc': 'Sorozat.cc', 'hdmozi': 'HDMozi',
             'dmdamedia': 'DMDamedia'
           };
           const names = selectedVodSources.map(s => nameMap[s] || s);
@@ -3118,6 +3125,11 @@
       });
     }
 
+    function escapeHtml(value) {
+      return String(value ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    }
+
     function renderStreams() {
       const out = document.getElementById('testOutput');
       const selectedResSet = new Set(getSelectedResolutions());
@@ -3148,12 +3160,12 @@
             <div class="stream-main">
               <div class="stream-title-line">
                 <span class="stream-idx">${num}</span>
-                <span>${(s.name || '').replace(/\n/g, ' — ')}</span>
-                <span class="q-tag ${badgeClass}">${badgeLabel}</span>
+                <span>${escapeHtml(s.name).replace(/\n/g, ' — ')}</span>
+                <span class="q-tag ${badgeClass}">${escapeHtml(badgeLabel)}</span>
               </div>
-              <div class="stream-sub-line">${(s.title || '').replace(/\n/g, ' · ')}</div>
+              <div class="stream-sub-line">${escapeHtml(s.title).replace(/\n/g, ' · ')}</div>
             </div>
-            <a class="btn-chip" style="text-decoration:none" href="${s.playerUrl || s.externalUrl || s.url}" target="_blank" rel="noopener">${btnLabel}</a>
+            <a class="btn-chip" style="text-decoration:none" href="${escapeHtml(s.playerUrl || s.externalUrl || s.url)}" target="_blank" rel="noopener">${btnLabel}</a>
           </div>
         `;
       }).join('');
@@ -3210,7 +3222,7 @@
       } else {
         sSelect.value = seasonKeys[0];
       }
-      currentSelectedSeason = parseInt(sSelect.value, 10) || 1;
+      currentSelectedSeason = Number(sSelect.value);
 
       populateEpisodeDropdown(episodeToSelect);
     }
@@ -3232,7 +3244,7 @@
 
       epSelect.innerHTML = episodes.map(ep => {
         const epNum = ep.episode;
-        const epName = ep.name ? ` — ${ep.name}` : '';
+        const epName = ep.name ? ` — ${escapeHtml(ep.name)}` : '';
         return `<option value="${epNum}">${epNum}. rész${epName}</option>`;
       }).join('');
 
@@ -3269,7 +3281,7 @@
 
     function onSeasonChanged() {
       const sSelect = document.getElementById('seasonSelect');
-      currentSelectedSeason = parseInt(sSelect.value, 10) || 1;
+      currentSelectedSeason = Number(sSelect.value);
       populateEpisodeDropdown(1);
       testStreams(true);
     }
@@ -3366,17 +3378,19 @@
         lastFetchedStreams = data.streams || [];
 
         if (data.seriesEpisodes && data.seriesEpisodes.seasons) {
-          populateSeriesSelector(data.seriesEpisodes, data.seriesEpisodes.currentSeason || currentSelectedSeason, data.seriesEpisodes.currentEpisode || currentSelectedEpisode);
+          populateSeriesSelector(data.seriesEpisodes, data.seriesEpisodes.currentSeason ?? currentSelectedSeason, data.seriesEpisodes.currentEpisode || currentSelectedEpisode);
         }
 
         if (data.metaInfo && (data.metaInfo.hungarianTitle || data.metaInfo.englishTitle)) {
           const epLabel = (type === 'series' || data.seriesEpisodes) ? ` · ${currentSelectedSeason}. évad ${currentSelectedEpisode}. rész` : '';
           banner.style.display = 'block';
-          banner.innerHTML = `[OK] Feloldott cím: <strong>${data.metaInfo.hungarianTitle || data.metaInfo.englishTitle}</strong>${epLabel} ${data.metaInfo.englishTitle && data.metaInfo.englishTitle !== data.metaInfo.hungarianTitle ? `(${data.metaInfo.englishTitle})` : ''} ${data.metaInfo.year ? `[${data.metaInfo.year}]` : ''} · ${lastFetchedStreams.length} találat`;
+          const { hungarianTitle, englishTitle, year } = data.metaInfo;
+          const original = englishTitle && englishTitle !== hungarianTitle ? ` (${escapeHtml(englishTitle)})` : '';
+          banner.innerHTML = `[OK] Feloldott cím: <strong>${escapeHtml(hungarianTitle || englishTitle)}</strong>${epLabel}${original} ${year ? `[${escapeHtml(year)}]` : ''} · ${lastFetchedStreams.length} találat`;
         } else if (data.matchedItem) {
           const epLabel = (type === 'series' || data.seriesEpisodes) ? ` · ${currentSelectedSeason}. évad ${currentSelectedEpisode}. rész` : '';
           banner.style.display = 'block';
-          banner.innerHTML = `[OK] Katalógus találat: <strong>${data.matchedItem.name}</strong>${epLabel} ${data.matchedItem.year ? `[${data.matchedItem.year}]` : ''} · ${lastFetchedStreams.length} találat`;
+          banner.innerHTML = `[OK] Katalógus találat: <strong>${escapeHtml(data.matchedItem.name)}</strong>${epLabel} ${data.matchedItem.year ? `[${escapeHtml(data.matchedItem.year)}]` : ''} · ${lastFetchedStreams.length} találat`;
         }
 
         if (lastFetchedStreams.length === 0) {
