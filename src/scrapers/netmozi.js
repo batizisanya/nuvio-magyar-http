@@ -762,6 +762,10 @@ function parseMindjartRows(html, opts = {}) {
   const remoteNoProxy = Boolean(opts.remoteNoProxy);
 
   const rowRe = /<tr\b([^>]*)data-link-row([^>]*)>([\s\S]*?)<\/tr>/gi;
+  // Mindjart row links are either plain "/links/open/<id>" or carry a
+  // server-issued query token ("/links/open/<id>?token=..."); both forms
+  // are followed the same way (the token is never logged or stored).
+  const openRouteRe = /href=["'](\/links\/open\/\d+(?:\?[^"']*)?)["']/i;
   for (const m of html.matchAll(rowRe)) {
     const attrStr = `${m[1] || ''} ${m[2] || ''}`;
     const body = m[3] || '';
@@ -772,7 +776,7 @@ function parseMindjartRows(html, opts = {}) {
     const linkType = (attrStr.match(/data-link-type=["']([^"']+)["']/i)?.[1] || '').toLowerCase();
     if (linkType === 'download') continue;
 
-    const routeMatch = body.match(/href=["'](\/links\/open\/\d+)["']/i);
+    const routeMatch = body.match(openRouteRe);
     if (!routeMatch) continue;
 
     const linkLang = (attrStr.match(/data-link-language=["']([^"']+)["']/i)?.[1] || '').toLowerCase();
@@ -842,7 +846,7 @@ function parseMindjartRows(html, opts = {}) {
 
   // Fallback for legacy or encrypted payload HTML tables without data-link-row
   const seen = new Set();
-  for (const m of html.matchAll(/href=["'](\/links\/open\/\d+)["']/g)) {
+  for (const m of html.matchAll(/href=["'](\/links\/open\/\d+(?:\?[^"']*)?)["']/g)) {
     if (!seen.has(m[1])) {
       seen.add(m[1]);
       candidates.push({
@@ -1507,5 +1511,6 @@ module.exports = {
   netmoziTitleCache,
   netmoziSlugCache,
   netmoziTlsRequest,
-  netmoziFetchWithRedirects
+  netmoziFetchWithRedirects,
+  parseMindjartRows
 };
